@@ -1499,10 +1499,14 @@ class QFilterableHeaderView(QHeaderView):
             filter_widget = QFilterWidget(column, self.filter_callback, model.filters, parent=table)
             filter_widget.popup(event.globalPosition().toPoint())
 
-        # Ctrl+click unselects a column only when this header's selection model, kept empty, has it selected.
         own_selection = cast('QItemSelectionModel', self.selectionModel())
-        table_selection = cast('QTable', self.parent()).selectionModel().selection()
-        own_selection.select(table_selection, QItemSelectionModel.SelectionFlag.ClearAndSelect)
+        table_selection = cast('QTable', self.parent()).selectionModel()
+        if own_selection is table_selection:
+            super().mousePressEvent(event)
+            return
+
+        # Ctrl+click unselects a column only when this header's selection model, kept empty, has it selected.
+        own_selection.select(table_selection.selection(), QItemSelectionModel.SelectionFlag.ClearAndSelect)
         try:
             super().mousePressEvent(event)
         finally:

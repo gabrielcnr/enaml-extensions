@@ -3,8 +3,17 @@ from dataclasses import dataclass
 
 import pytest
 from qtpy.QtCore import QItemSelection, QItemSelectionModel, QPoint, Qt
+from qtpy.QtWidgets import QTableView
 
-from enamlext.qt.qtable import Cell, QTable, QTableModel, SelectionContext, SelectionMode
+from enamlext.qt.qtable import (
+    Cell,
+    QFilterableHeaderView,
+    QFilterWidget,
+    QTable,
+    QTableModel,
+    SelectionContext,
+    SelectionMode,
+)
 from enamlext.qt.table.column import Column
 
 
@@ -34,10 +43,22 @@ def select(table, top, left, bottom, right, flag=QItemSelectionModel.SelectionFl
     table.selectionModel().select(QItemSelection(model.index(top, left), model.index(bottom, right)), flag)
 
 
-def click_header(qtbot, table, column, modifier=Qt.KeyboardModifier.NoModifier):
-    header = table.horizontalHeader()
+def click_header(
+    qtbot, table, column, modifier=Qt.KeyboardModifier.NoModifier, button=Qt.MouseButton.LeftButton, header=None
+):
+    header = header or table.horizontalHeader()
     middle = QPoint(header.sectionViewportPosition(column) + header.sectionSize(column) // 2, header.height() // 2)
-    qtbot.mouseClick(header.viewport(), Qt.MouseButton.LeftButton, modifier, middle)
+    qtbot.mouseClick(header.viewport(), button, modifier, middle)
+
+
+def add_view_sharing_the_selection(table):
+    view = QTableView(table)
+    view.setModel(table.model())
+    view.setSelectionModel(table.selectionModel())
+    header = QFilterableHeaderView(Qt.Orientation.Horizontal, view)
+    header.setSectionsClickable(True)
+    view.setHorizontalHeader(header)
+    return header
 
 
 def selected_columns(table):
@@ -197,6 +218,30 @@ def test_ctrl_click_on_headers_adds_and_removes_their_columns(make_table, qtbot)
 
     click_header(qtbot, table, 0, Qt.KeyboardModifier.ControlModifier)
     assert selected_columns(table) == [1]
+
+
+def test_click_on_a_header_of_a_second_view_sharing_the_selection_selects_its_column(make_table, qtbot):
+    table, _ = make_table()
+    header = add_view_sharing_the_selection(table)
+    table.show()
+    qtbot.waitExposed(table)
+
+    click_header(qtbot, table, 1, header=header)
+
+    assert selected_columns(table) == [1]
+
+
+def test_right_click_on_a_header_of_a_second_view_sharing_the_selection_keeps_the_selection(make_table, qtbot):
+    table, _ = make_table()
+    header = add_view_sharing_the_selection(table)
+    table.show()
+    qtbot.waitExposed(table)
+    select(table, 1, 0, 2, 1)
+
+    click_header(qtbot, table, 1, button=Qt.MouseButton.RightButton, header=header)
+    header.parent().findChild(QFilterWidget).close()
+
+    assert sorted(index.row() for index in table.selectionModel().selectedRows()) == [1, 2]
 
 
 class RowsCountingSingleFetches(list):
