@@ -42,3 +42,24 @@ def test_update_that_arrives_after_deactivate_is_ignored():
     proxy.update_values_and_refresh_cells(df.values.copy(), [0], [0])
 
     assert refreshed == []
+
+
+def test_monitor_keeps_running_and_detecting_changes_after_the_frame_changes_shape(enaml_app, qtbot):
+    df = pd.DataFrame({'a': [1.0, 2.0], 'b': [3.0, 4.0]})
+    refreshed = []
+    threads_before = set(threading.enumerate())
+    proxy = DataFrameProxy(df, tick_interval_ms=10, refresh_cells_callback=lambda rows, cols: refreshed.append(cols))
+    (monitor,) = set(threading.enumerate()) - threads_before
+    try:
+        with proxy.lock:
+            df['c'] = [5.0, 6.0]
+        time.sleep(0.1)  # several ticks with the new shape
+        assert monitor.is_alive()
+
+        with proxy.lock:
+            df.iat[0, 2] = 7.0
+        qtbot.waitUntil(lambda: bool(refreshed), timeout=2000)
+    finally:
+        proxy.deactivate()
+
+    assert list(refreshed[-1]) == [2]
