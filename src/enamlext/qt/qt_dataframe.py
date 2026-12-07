@@ -35,6 +35,10 @@ def _monitor_df_changes(df_proxy):
         with df_proxy.lock:
             new_values = df_proxy.df.values.copy()
 
+        if new_values.shape != current_values.shape:
+            current_values = new_values
+            continue
+
         row_indexes, col_indexes = np.where(
             ~((current_values == new_values) | (pd.isna(current_values) & pd.isna(new_values)))
         )
