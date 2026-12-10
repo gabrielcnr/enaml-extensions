@@ -36,6 +36,7 @@ from qtpy.QtGui import (
     QPaintEvent,
     QPen,
     QPixmap,
+    QWheelEvent,
 )
 from qtpy.QtWidgets import (
     QAbstractItemView,
@@ -65,6 +66,13 @@ logger = logging.getLogger(__name__)
 DEFAULT_ROW_HEIGHT = 23
 DEFAULT_FONT_NAME = 'Calibri'
 DEFAULT_FONT_SIZE_PX = 13
+
+ZOOM_STEP = 0.1
+MIN_ZOOM = 0.5
+MAX_ZOOM = 3.0
+WHEEL_NOTCH = 120  # angleDelta of one mouse wheel notch
+MAX_CACHED_FONTS = 256
+MAX_CACHED_PIXMAPS = 128
 
 CHECKBOX_FLAG = (
     Qt.ItemFlag.ItemNeverHasChildren
@@ -120,8 +128,8 @@ def to_qt_alignment(align: Alignment) -> QtAlignment:
     return QT_ALIGNMENT_MAP[align]
 
 
-@lru_cache(maxsize=128)
-def _load_scaled_pixmap(image_path: str, max_size: int = 24) -> QPixmap:
+@lru_cache(maxsize=MAX_CACHED_PIXMAPS)
+def _load_scaled_pixmap(image_path: str, max_size: int = 24, zoom: float = 1.0) -> QPixmap:
     # Cached so DecorationRole doesn't read the file from disk and rescale on
     # every repaint. Must only be called from the GUI thread (QPixmap requires
     # it), which is fine because QAbstractItemModel.data() always runs there.
@@ -131,6 +139,13 @@ def _load_scaled_pixmap(image_path: str, max_size: int = 24) -> QPixmap:
         img = img.scaledToHeight(max_size)
     if img.width() > max_size:
         img = img.scaledToWidth(max_size)
+    if zoom != 1.0 and not img.isNull():
+        img = img.scaled(
+            max(1, round(img.width() * zoom)),
+            max(1, round(img.height() * zoom)),
+            Qt.AspectRatioMode.IgnoreAspectRatio,
+            Qt.TransformationMode.SmoothTransformation,
+        )
     return img
 
 
@@ -167,6 +182,30 @@ def make_custom_font(font_spec: str) -> QFont:
         font.setFamily(family)
 
     return font
+
+
+def clamp_zoom(zoom: float) -> float:
+    return round(min(MAX_ZOOM, max(MIN_ZOOM, zoom)), 2)
+
+
+def _scaled_font(font: QFont, zoom: float) -> QFont:
+    scaled = QFont(font)
+    if font.pixelSize() > 0:
+        scaled.setPixelSize(max(1, round(font.pixelSize() * zoom)))
+    else:
+        scaled.setPointSizeF(font.pointSizeF() * zoom)
+    return scaled
+
+
+def _font_at_full_size(widget: QWidget) -> QFont:
+    # Until a widget is shown its font lacks the application's font for its class (e.g. a header font on macOS).
+    return widget.font().resolve(QApplication.font(widget))
+
+
+@lru_cache(maxsize=MAX_CACHED_FONTS)
+def _zoomed_custom_font(font_spec: str, zoom: float) -> QFont:
+    font = make_custom_font(font_spec)
+    return font if zoom == 1.0 else _scaled_font(font, zoom)
 
 
 _SLICED_ROWS = (list, tuple, np.ndarray, DataFrameProxy)
@@ -315,6 +354,10 @@ class QTableModel(QAbstractTableModel):
                 stacklevel=2,
             )
 
+        self._zoom = 1.0
+        # cell_style fonts and column images at this zoom: a dict lookup costs less per cell than an lru_cache
+        self._custom_fonts: dict[str, QFont] = {}
+        self._pixmaps: dict[str, QPixmap] = {}
         self._font = self._create_font()  # cache the font
         self._font_bold = self._create_font(bold=True)
 
@@ -463,7 +506,9 @@ class QTableModel(QAbstractTableModel):
             try:
                 style = self._get_cell_style(index, Qt.ItemDataRole.FontRole, col_index, column)
                 if style is not None and (font_spec := style.get('font')) is not None:
-                    return make_custom_font(font_spec)
+                    if (font := self._custom_fonts.get(font_spec)) is None:
+                        font = self._custom_font(font_spec)
+                    return font
             except Exception as exc:
                 if self.error_handling != 'graceful':
                     raise
@@ -505,7 +550,9 @@ class QTableModel(QAbstractTableModel):
                 convert=self.convert_item,
             )
             if image := column.get_image(context):
-                return _load_scaled_pixmap(image)
+                if (pixmap := self._pixmaps.get(image)) is None:
+                    pixmap = self._pixmap(image)
+                return pixmap
         return None
 
     def _log_resolution_error(
@@ -766,9 +813,35 @@ class QTableModel(QAbstractTableModel):
             rows = self._original_items
         self._show_sorted(rows)
 
+    @property
+    def zoom(self) -> float:
+        return self._zoom
+
+    @zoom.setter
+    def zoom(self, zoom: float) -> None:
+        self._zoom = zoom
+        self._custom_fonts.clear()
+        self._pixmaps.clear()
+        self._font = self._create_font()
+        self._font_bold = self._create_font(bold=True)
+        if self.columnCount():
+            self.headerDataChanged.emit(Qt.Orientation.Horizontal, 0, self.columnCount() - 1)
+
+    def _custom_font(self, font_spec: str) -> QFont:
+        if len(self._custom_fonts) >= MAX_CACHED_FONTS:
+            self._custom_fonts.clear()
+        font = self._custom_fonts[font_spec] = _zoomed_custom_font(font_spec, self._zoom)
+        return font
+
+    def _pixmap(self, image_path: str) -> QPixmap:
+        if len(self._pixmaps) >= MAX_CACHED_PIXMAPS:
+            self._pixmaps.clear()
+        pixmap = self._pixmaps[image_path] = _load_scaled_pixmap(image_path, 24, self._zoom)
+        return pixmap
+
     def _create_font(self, bold: bool = False) -> QFont:
         font = QFont(DEFAULT_FONT_NAME)
-        font.setPixelSize(DEFAULT_FONT_SIZE_PX)
+        font.setPixelSize(round(DEFAULT_FONT_SIZE_PX * self._zoom))
         if bold:
             font.setBold(True)
         return font
@@ -944,6 +1017,9 @@ class QTable(QTableView):
     #: signal to notify whenever the checked items change
     on_checked_items: Signal = Signal(object)
 
+    #: emitted with the new zoom whenever it changes
+    zoom_changed: Signal = Signal(float)
+
     def __init__(
         self,
         columns: list[Column],
@@ -994,6 +1070,12 @@ class QTable(QTableView):
         self.__selection_mode = SelectionMode.MULTI_CELLS  # QTableView's own default: extended, per-item
         self.__selection_mode_override: SelectionMode | None = None
 
+        self._zoom = 1.0
+        # per section: its width at 100%, and the width it was last given, which Qt may have clamped
+        self._column_widths: dict[int, tuple[float, int]] = {}
+        self._header_fonts = (_font_at_full_size(self.horizontalHeader()), _font_at_full_size(self.verticalHeader()))
+        self._wheel_remainder = 0
+
     # QTable installs its model, headers and selection model in __init__ and never removes them,
     # so these accessors narrow away the `| None` the Qt stubs declare.
     def model(self) -> QTableModel:
@@ -1029,14 +1111,15 @@ class QTable(QTableView):
         ]
         if not bordered:
             return
-        inset = BORDER_WIDTH // 2  # keep the whole stroke inside the cell, over its own fill
+        border_width = max(1, round(BORDER_WIDTH * self._zoom))
+        inset = border_width // 2  # keep the whole stroke inside the cell, over its own fill
         painter = QPainter(self.viewport())
         for (row, column), border in bordered:
             rect = self.visualRect(self.model().index(row, column))
             if rect.isEmpty():
                 continue
             pen = QPen(QColor(border))
-            pen.setWidth(BORDER_WIDTH)
+            pen.setWidth(border_width)
             pen.setJoinStyle(Qt.PenJoinStyle.MiterJoin)
             painter.setPen(pen)
             painter.setBrush(Qt.BrushStyle.NoBrush)
@@ -1065,6 +1148,8 @@ class QTable(QTableView):
                 sio.seek(0)
                 if (clipboard := QApplication.clipboard()) is not None:
                     clipboard.setText(sio.read())
+        elif (zoom_action := self._zoom_action_for(event)) is not None:
+            zoom_action()
         elif (event.modifiers() & Qt.KeyboardModifier.ControlModifier) and (
             event.modifiers() & Qt.KeyboardModifier.AltModifier
         ):
@@ -1074,6 +1159,29 @@ class QTable(QTableView):
                 self.clearSelection()
         else:
             return super().keyPressEvent(event)
+
+    def _zoom_action_for(self, event: QKeyEvent) -> Callable[[], None] | None:
+        # Shift and the keypad are left out so Ctrl `+` works with or without Shift and on the keypad.
+        modifiers = event.modifiers() & ~(Qt.KeyboardModifier.ShiftModifier | Qt.KeyboardModifier.KeypadModifier)
+        if modifiers != Qt.KeyboardModifier.ControlModifier:
+            return None
+        return {
+            Qt.Key.Key_Plus: self.zoom_in,
+            Qt.Key.Key_Equal: self.zoom_in,
+            Qt.Key.Key_Minus: self.zoom_out,
+            Qt.Key.Key_0: self.reset_zoom,
+        }.get(Qt.Key(event.key()))
+
+    def wheelEvent(self, event: QWheelEvent | None) -> None:
+        if event is None or not event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+            return super().wheelEvent(event)
+        # Touchpads send fractions of a notch; they add up to a step instead of being lost.
+        self._wheel_remainder += event.angleDelta().y()
+        steps = int(self._wheel_remainder / WHEEL_NOTCH)
+        self._wheel_remainder -= steps * WHEEL_NOTCH
+        if steps:
+            self.zoom = self._zoom + steps * ZOOM_STEP
+        event.accept()
 
     def keyReleaseEvent(self, event: QKeyEvent | None) -> None:
         if event is None:
@@ -1085,6 +1193,53 @@ class QTable(QTableView):
             self.set_selection_mode(self.__selection_mode_override)
             self.__selection_mode_override = None
         return super().keyReleaseEvent(event)
+
+    @property
+    def zoom(self) -> float:
+        return self._zoom
+
+    @zoom.setter
+    def zoom(self, zoom: float) -> None:
+        zoom = clamp_zoom(zoom)
+        if zoom == self._zoom:
+            return
+        self._apply_zoom(zoom)
+        self.zoom_changed.emit(zoom)
+
+    def _apply_zoom(self, zoom: float) -> None:
+        previous, self._zoom = self._zoom, zoom
+        self.model().zoom = zoom
+        headers = (self.horizontalHeader(), self.verticalHeader())
+        if previous == 1.0:
+            self._header_fonts = (_font_at_full_size(headers[0]), _font_at_full_size(headers[1]))
+        for header, font in zip(headers, self._header_fonts, strict=True):
+            header.setFont(QFont() if zoom == 1.0 else _scaled_font(font, zoom))  # QFont() inherits again
+        self.verticalHeader().setDefaultSectionSize(round(DEFAULT_ROW_HEIGHT * zoom))
+        self._rescale_column_widths(previous)
+        if (viewport := self.viewport()) is not None:
+            viewport.update()
+
+    def zoom_in(self) -> None:
+        self.zoom = self._zoom + ZOOM_STEP
+
+    def zoom_out(self) -> None:
+        self.zoom = self._zoom - ZOOM_STEP
+
+    def reset_zoom(self) -> None:
+        self.zoom = 1.0
+
+    def _rescale_column_widths(self, previous_zoom: float) -> None:
+        # Widths are kept at 100% so zooming in and back out lands on the same pixels instead of drifting.
+        header = self.horizontalHeader()
+        for section in range(header.count()):
+            if header.isSectionHidden(section):
+                continue
+            width = header.sectionSize(section)
+            full, given = self._column_widths.get(section, (0.0, -1))
+            if given != width:  # new, or resized since the last zoom
+                full = width / previous_zoom
+            header.resizeSection(section, round(full * self._zoom))
+            self._column_widths[section] = (full, header.sectionSize(section))
 
     def on_filter_changed(self, column: Column, expression: str) -> None:
         self.model().set_filter(column, expression)
@@ -1161,12 +1316,12 @@ class QTable(QTableView):
                 # print('adjusting column sizes for the first and only time')
                 get_size = self.horizontalHeader().sectionSize
                 self.adjust_column_sizes()
-                self._adjusted_columns_size = True
-                self._previous_colsizes = {c.title: get_size(i) for i, c in enumerate(self.columns)}
+                self._adjusted_columns_size: bool = True
+                self._previous_colsizes = {c.title: get_size(i) / self._zoom for i, c in enumerate(self.columns)}
             elif hasattr(self, '_previous_colsizes'):
                 resize = self.horizontalHeader().resizeSection
                 for i, c in enumerate(self.columns):
-                    resize(i, self._previous_colsizes.get(c.title, 100))
+                    resize(i, round(self._previous_colsizes.get(c.title, 100) * self._zoom))
 
     def refresh(self):
         m = self.model()
@@ -1309,6 +1464,19 @@ class QTable(QTableView):
 
     # Column Sizes
     def adjust_column_sizes(self) -> None:
+        # Measured at 100% and then scaled: margins and the sort indicator don't scale, so measuring while zoomed
+        # gives columns that no longer fit their text once back at 100%.
+        zoom = self._zoom
+        if zoom == 1.0:
+            self._size_columns()
+            return
+        self._apply_zoom(1.0)
+        try:
+            self._size_columns()
+        finally:
+            self._apply_zoom(zoom)
+
+    def _size_columns(self) -> None:
         fm = self.fontMetrics()
         model = self.model()
         items = model.items

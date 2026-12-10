@@ -1,14 +1,18 @@
 from collections.abc import Iterable
 from typing import Any
 
-from atom.api import Bool, Enum, Event, ForwardTyped, List, Typed, Value, observe
+from atom.api import Bool, Enum, Event, Float, ForwardTyped, List, Typed, Value, observe
 from atom.api import Dict as AtomDict
 from atom.atom import set_default
 from atom.typing_utils import ChangeDict
 from enaml.core.declarative import d_, d_func
 from enaml.widgets.control import Control, ProxyControl
 
-from enamlext.qt.qtable import DoubleClickContext, SelectionContext  # TODO: weak design (leaking Qt details)
+from enamlext.qt.qtable import (  # TODO: weak design (leaking Qt details)
+    DoubleClickContext,
+    SelectionContext,
+    clamp_zoom,
+)
 from enamlext.qt.table.summary import TableSelectionSummary
 
 ColumnID = str
@@ -48,6 +52,9 @@ class ProxyTable(ProxyControl):
         raise NotImplementedError
 
     def set_selection_mode(self, selection_mode: str) -> None:
+        raise NotImplementedError
+
+    def set_zoom(self, zoom: float) -> None:
         raise NotImplementedError
 
 
@@ -127,6 +134,9 @@ class Table(Control):
     # Selection mode and behaviour
     selection_mode = d_(Enum('cell', 'cells', 'row', 'rows'))
 
+    #: How much the grid is scaled, 1.0 being its normal size; Ctrl +/-/0 and Ctrl + mouse wheel change it
+    zoom = d_(Float(1.0))
+
     # Observers
 
     @observe(
@@ -139,6 +149,7 @@ class Table(Control):
         'show_summary',
         'hints',
         'selection_mode',
+        'zoom',
     )
     def _update_proxy(self, change: ChangeDict):
         """An observer which sends state change to the proxy."""
@@ -174,6 +185,9 @@ class Table(Control):
         if isinstance(old, _UnreadItems):
             old.read()  # atom compares it with the new items to tell whether they changed
         return new
+
+    def _post_validate_zoom(self, old: float, new: float) -> float:
+        return clamp_zoom(new)
 
     @d_func
     def refresh(self) -> None:

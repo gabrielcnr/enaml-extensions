@@ -72,12 +72,16 @@ class QtTable(QtControl, ProxyTable):
             self.set_checkable(d.checkable)
             self.set_sortable(d.sortable)
             self.set_selection_mode(d.selection_mode)
+        # After the columns are first sized, which only works on a header nothing has touched yet.
+        self.set_zoom(d.zoom)
 
         # double click action
         self.widget.on_double_click.connect(self._on_double_clicked)
 
         # single click selection
         self.widget.on_selection.connect(self._on_selection_changed)
+
+        self.widget.zoom_changed.connect(self._on_zoom_changed)
         # self.widget.currentIndexChanged.connect(self.on_index_changed)
 
         # Not in the block above: the model reset that ends it clears the selection.
@@ -87,6 +91,9 @@ class QtTable(QtControl, ProxyTable):
     def _on_double_clicked(self, context: DoubleClickContext):
         # TODO: DoubleClickContext has a lot of knowledge of Qt details - we don't want this to leak!
         self.declaration.double_clicked(context)
+
+    def _on_zoom_changed(self, zoom: float) -> None:
+        self.declaration.zoom = zoom
 
     def _on_selection_changed(self, context: SelectionContext) -> None:
         # TODO: think better if this conversion for selected_items should be implemented
@@ -143,6 +150,9 @@ class QtTable(QtControl, ProxyTable):
 
     def set_selection_mode(self, selection_mode: str) -> None:
         self.widget.set_selection_mode(SELECTION_MODES_MAP[selection_mode])
+
+    def set_zoom(self, zoom: float) -> None:
+        self.widget.zoom = zoom
 
     def set_hints(self, hints: dict) -> None: ...  # do nothing because underlying widget does not know about hints
 
