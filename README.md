@@ -52,6 +52,28 @@ enamldef Main(Window):
 Use `use_getitem=True` for items accessed by key (dicts); leave it off for
 objects accessed by attribute (dataclasses, namedtuples).
 
+## Zoom
+
+Users can zoom a `Table` (and a `DataFrame`) to the size that suits them: Ctrl `+`
+zooms in, Ctrl `-` zooms out, Ctrl `0` goes back to normal, and Ctrl + mouse wheel
+zooms too. Text, rows, columns and headers all scale together, in steps of 10%
+from 50% to 300%.
+
+The level is the table's `zoom` attribute (`1.0` is normal size). Bind it to share
+one level across tables, or to keep the user's choice between sessions:
+
+```python
+enamldef Main(Window):
+    attr zoom_level = 1.0
+    Container:
+        Table:
+            items = orders
+            zoom := zoom_level
+        Table:
+            items = trades
+            zoom := zoom_level
+```
+
 ## Updating models from worker threads
 
 ```python
