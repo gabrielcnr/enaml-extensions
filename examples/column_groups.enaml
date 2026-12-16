@@ -1,0 +1,21 @@
+from enaml.widgets.api import Container, Label, MainWindow
+from enamlext.widgets import Column, ColumnGroup, Table
+
+QUOTES = [
+    {'name': 'Bond A', 'mid': 100.0, 'bid': 99.9, 'ask': 100.1, 'size': 5},
+    {'name': 'Bond B', 'mid': 98.5, 'bid': 98.4, 'ask': 98.6, 'size': 7},
+    {'name': 'Bond C', 'mid': 97.5, 'bid': 97.3, 'ask': 97.7, 'size': 3},
+]
+
+
+enamldef Main(MainWindow):
+    title = 'Column Groups'
+
+    Container:
+        Table: table:
+            items = QUOTES
+            columns = [Column(key, use_getitem=True) for key in ('name', 'mid', 'bid', 'ask', 'size')]
+            column_groups = [ColumnGroup(name='Prices', lead='mid', members=('bid', 'ask'))]
+
+        Label:
+            text << f'Open groups: {table.open_column_groups}'
