@@ -9,6 +9,7 @@ from enaml.core.declarative import d_, d_func
 from enaml.widgets.control import Control, ProxyControl
 
 from enamlext.qt.qtable import DoubleClickContext, SelectionContext  # TODO: weak design (leaking Qt details)
+from enamlext.qt.table.column import ColumnGroup
 from enamlext.qt.table.summary import TableSelectionSummary
 
 ColumnID = str
@@ -48,6 +49,12 @@ class ProxyTable(ProxyControl):
         raise NotImplementedError
 
     def set_selection_mode(self, selection_mode: str) -> None:
+        raise NotImplementedError
+
+    def set_column_groups(self, column_groups: list[ColumnGroup]) -> None:
+        raise NotImplementedError
+
+    def set_open_column_groups(self, open_column_groups: list[str]) -> None:
         raise NotImplementedError
 
 
@@ -127,6 +134,12 @@ class Table(Control):
     # Selection mode and behaviour
     selection_mode = d_(Enum('cell', 'cells', 'row', 'rows'))
 
+    #: Groups of columns that fold behind a plus on the header of their lead column (see ColumnGroup)
+    column_groups = d_(List(ColumnGroup))
+
+    #: The names of the column groups that are open; the user opening or closing one updates it
+    open_column_groups = d_(List(str))
+
     # Observers
 
     @observe(
@@ -139,6 +152,8 @@ class Table(Control):
         'show_summary',
         'hints',
         'selection_mode',
+        'column_groups',
+        'open_column_groups',
     )
     def _update_proxy(self, change: ChangeDict):
         """An observer which sends state change to the proxy."""

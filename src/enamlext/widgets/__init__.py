@@ -10,7 +10,7 @@ except ImportError as exc:  # qtpy.QtBindingsNotFoundError subclasses ImportErro
 import enaml
 from enaml.qt.qt_factories import QT_FACTORIES
 
-from enamlext.qt.table.column import Alignment, Column
+from enamlext.qt.table.column import Alignment, Column, ColumnGroup
 
 from ._shortcuts import ask_text, ask_yes_no
 from .field import Field
@@ -20,7 +20,17 @@ from .table import Table
 with enaml.imports():
     from enamlext.widgets.ipython_console import IPythonConsole
 
-__all__ = ['Alignment', 'Column', 'Field', 'IPythonConsole', 'StarRating', 'Table', 'ask_text', 'ask_yes_no']
+__all__ = [
+    'Alignment',
+    'Column',
+    'ColumnGroup',
+    'Field',
+    'IPythonConsole',
+    'StarRating',
+    'Table',
+    'ask_text',
+    'ask_yes_no',
+]
 
 
 # Injecting the factories to be used by the ProxyResolver
