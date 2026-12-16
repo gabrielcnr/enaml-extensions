@@ -5,7 +5,7 @@ from enaml.qt.qt_control import QtControl
 from enaml.qt.QtCore import QTimer
 
 from enamlext.qt.qtable import DoubleClickContext, QTable, SelectionContext, SelectionMode
-from enamlext.qt.table.column import Column
+from enamlext.qt.table.column import Column, ColumnGroup
 from enamlext.qt.table.summary import TableSelectionSummary
 from enamlext.widgets.table import ProxyTable, Table
 
@@ -72,12 +72,16 @@ class QtTable(QtControl, ProxyTable):
             self.set_checkable(d.checkable)
             self.set_sortable(d.sortable)
             self.set_selection_mode(d.selection_mode)
+            self.set_column_groups(d.column_groups)
+            self.set_open_column_groups(d.open_column_groups)
 
         # double click action
         self.widget.on_double_click.connect(self._on_double_clicked)
 
         # single click selection
         self.widget.on_selection.connect(self._on_selection_changed)
+
+        self.widget.on_open_column_groups.connect(self._on_open_column_groups_changed)
         # self.widget.currentIndexChanged.connect(self.on_index_changed)
 
         # Not in the block above: the model reset that ends it clears the selection.
@@ -87,6 +91,9 @@ class QtTable(QtControl, ProxyTable):
     def _on_double_clicked(self, context: DoubleClickContext):
         # TODO: DoubleClickContext has a lot of knowledge of Qt details - we don't want this to leak!
         self.declaration.double_clicked(context)
+
+    def _on_open_column_groups_changed(self, names: list[str]) -> None:
+        self.declaration.open_column_groups = names
 
     def _on_selection_changed(self, context: SelectionContext) -> None:
         # TODO: think better if this conversion for selected_items should be implemented
@@ -143,6 +150,12 @@ class QtTable(QtControl, ProxyTable):
 
     def set_selection_mode(self, selection_mode: str) -> None:
         self.widget.set_selection_mode(SELECTION_MODES_MAP[selection_mode])
+
+    def set_column_groups(self, column_groups: list[ColumnGroup]) -> None:
+        self.widget.set_column_groups(column_groups)
+
+    def set_open_column_groups(self, open_column_groups: list[str]) -> None:
+        self.widget.open_column_groups = open_column_groups
 
     def set_hints(self, hints: dict) -> None: ...  # do nothing because underlying widget does not know about hints
 

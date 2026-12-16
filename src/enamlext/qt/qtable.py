@@ -7,7 +7,7 @@ import time
 import warnings
 import weakref
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Collection, Iterator, Sequence
+from collections.abc import Callable, Collection, Hashable, Iterator, Sequence
 from dataclasses import dataclass
 from enum import Enum, auto
 from functools import lru_cache
@@ -29,6 +29,7 @@ from qtpy.QtGui import (
     QColor,
     QContextMenuEvent,
     QFont,
+    QIcon,
     QKeyEvent,
     QKeySequence,
     QMouseEvent,
@@ -48,6 +49,7 @@ from qtpy.QtWidgets import (
     QLineEdit,
     QMenu,
     QPushButton,
+    QStyle,
     QTableView,
     QVBoxLayout,
     QWidget,
@@ -55,7 +57,7 @@ from qtpy.QtWidgets import (
 
 # Constants
 from enamlext.qt.qt_dataframe import DataFrameProxy
-from enamlext.qt.table.column import AUTO_ALIGN, Alignment, Column
+from enamlext.qt.table.column import AUTO_ALIGN, Alignment, Column, ColumnGroup
 from enamlext.qt.table.defs import CellStyle
 from enamlext.qt.table.filtering import Filter, TableFilters
 from enamlext.qt.table.table_context import TableContext
@@ -290,6 +292,9 @@ class QTableModel(QAbstractTableModel):
         self._row_order: list[int] | None = None  # positions in _unsorted_rows of the rows shown, when sorted
         self._filtered_positions: list[int] | None = None  # positions in the given items of _unsorted_rows
         self._item_count = 0  # how many items were given when they were last filtered
+        #: the column groups by their lead column's id, and the names of those open
+        self.column_groups: dict[Hashable, ColumnGroup] = {}
+        self.open_column_groups: set[str] = set()
         self.columns = columns
         self._original_items: Sequence[Any] = [] if items is None else items
         self.checkable = checkable
@@ -675,9 +680,35 @@ class QTableModel(QAbstractTableModel):
             elif role == Qt.ItemDataRole.ToolTipRole:
                 return self.columns[section - offset].header_tooltip  # O(1)
 
+            elif role == Qt.ItemDataRole.DecorationRole:
+                group = self.group_led_by(section)
+                if group is not None:
+                    return _group_toggle_icon(is_open=group.name in self.open_column_groups)
+
         return super().headerData(section, orientation, role)
 
     # QTableModel interface -------------------------------------------------------------------------------------------
+    def group_led_by(self, section: int) -> ColumnGroup | None:
+        """The group whose toggle is on this header section; a group none of whose columns is shown has none."""
+        index = section - 1 if self.checkable else section
+        if not 0 <= index < len(self.columns):
+            return None
+        group = self.column_groups.get(self.columns[index].id)
+        if group is None or self._column_ids.isdisjoint(group.members):
+            return None
+        return group
+
+    def folded_sections(self) -> set[int]:
+        """The header sections of the columns in closed groups."""
+        folded = {
+            member
+            for group in self.column_groups.values()
+            if group.name not in self.open_column_groups
+            for member in group.members
+        }
+        offset = 1 if self.checkable else 0
+        return {index + offset for index, column in enumerate(self.columns) if column.id in folded}
+
     def get_column_by_index(self, index: int) -> Column:
         if self.checkable:
             index -= 1
@@ -717,6 +748,7 @@ class QTableModel(QAbstractTableModel):
     def columns(self, columns: list[Column]) -> None:
         self.beginResetModel()
         self._columns = columns
+        self._column_ids = {column.id for column in columns}
         self.endResetModel()
 
     def beginResetModel(self) -> None:
@@ -944,6 +976,9 @@ class QTable(QTableView):
     #: signal to notify whenever the checked items change
     on_checked_items: Signal = Signal(object)
 
+    #: emitted with the names of the open column groups when the user opens or closes one
+    on_open_column_groups: Signal = Signal(list)
+
     def __init__(
         self,
         columns: list[Column],
@@ -1160,6 +1195,10 @@ class QTable(QTableView):
             if not hasattr(self, '_adjusted_columns_size') and self.columns and self.items:
                 # print('adjusting column sizes for the first and only time')
                 get_size = self.horizontalHeader().sectionSize
+                if self.model().column_groups:
+                    # a hidden column measures, and so is restored, at width 0
+                    for section in range(self.horizontalHeader().count()):
+                        self.horizontalHeader().showSection(section)
                 self.adjust_column_sizes()
                 self._adjusted_columns_size = True
                 self._previous_colsizes = {c.title: get_size(i) for i, c in enumerate(self.columns)}
@@ -1167,6 +1206,37 @@ class QTable(QTableView):
                 resize = self.horizontalHeader().resizeSection
                 for i, c in enumerate(self.columns):
                     resize(i, self._previous_colsizes.get(c.title, 100))
+            if self.model().column_groups:
+                self._fold_column_groups()
+
+    def set_column_groups(self, groups: Sequence[ColumnGroup]) -> None:
+        """Fold each group's member columns behind a toggle on its lead column's header."""
+        self.model().column_groups = {group.lead: group for group in groups}
+        self._fold_column_groups()
+
+    @property
+    def open_column_groups(self) -> list[str]:
+        return sorted(self.model().open_column_groups)
+
+    @open_column_groups.setter
+    def open_column_groups(self, names: Collection[str]) -> None:
+        self.model().open_column_groups = set(names)
+        self._fold_column_groups()
+
+    def toggle_column_group(self, group: ColumnGroup) -> None:
+        self.model().open_column_groups ^= {group.name}
+        self._fold_column_groups()
+        self.on_open_column_groups.emit(self.open_column_groups)
+
+    def _fold_column_groups(self) -> None:
+        # Hidden in the header rather than dropped from the columns, so selection, scroll and sorting stay
+        header = self.horizontalHeader()
+        folded = self.model().folded_sections()
+        for section in range(header.count()):
+            header.setSectionHidden(section, section in folded)
+        if header.count():
+            # the toggles' plus and minus are header decorations
+            self.model().headerDataChanged.emit(Qt.Orientation.Horizontal, 0, header.count() - 1)
 
     def refresh(self):
         m = self.model()
@@ -1487,10 +1557,40 @@ class QFilterWidget(QWidget):
         self.close()
 
 
+def _group_toggle_width(style: QStyle) -> int:
+    # the style draws a header's icon at the left of its label, which starts one margin in
+    return 2 * style.pixelMetric(QStyle.PixelMetric.PM_HeaderMargin) + _group_toggle_icon_size()
+
+
+def _group_toggle_icon_size() -> int:
+    return cast('QStyle', QApplication.style()).pixelMetric(QStyle.PixelMetric.PM_SmallIconSize)
+
+
+@lru_cache
+def _group_toggle_icon(*, is_open: bool) -> QIcon:
+    """A boxed minus for an open group, a boxed plus for a closed one."""
+    size = _group_toggle_icon_size()
+    pixmap = QPixmap(size, size)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pixmap)
+    painter.setPen(QPen(QApplication.palette().windowText().color()))
+    box = size * 5 // 8
+    left = top = (size - box) // 2
+    painter.drawRect(left, top, box, box)
+    middle = left + box // 2
+    painter.drawLine(left + 2, middle, left + box - 2, middle)
+    if not is_open:
+        painter.drawLine(middle, top + 2, middle, top + box - 2)
+    painter.end()
+    return QIcon(pixmap)
+
+
 class QFilterableHeaderView(QHeaderView):
     filterChanged = Signal(Column, str)
 
     def mousePressEvent(self, event: QMouseEvent | None) -> None:
+        if event is not None and self._toggle_column_group_at(event):
+            return
         if event is not None and event.button() == Qt.MouseButton.RightButton:
             table = cast('QTable', self.parent())
             model = table.model()
@@ -1511,6 +1611,25 @@ class QFilterableHeaderView(QHeaderView):
             super().mousePressEvent(event)
         finally:
             own_selection.clear()
+
+    def mouseDoubleClickEvent(self, event: QMouseEvent | None) -> None:
+        if event is not None and self._toggle_column_group_at(event):
+            return
+        super().mouseDoubleClickEvent(event)
+
+    def _toggle_column_group_at(self, event: QMouseEvent) -> bool:
+        if event.button() != Qt.MouseButton.LeftButton:
+            return False
+        table = cast('QTable', self.parent())
+        x = event.position().toPoint().x()
+        section = self.logicalIndexAt(x)
+        group = table.model().group_led_by(section)
+        if group is None or x - self.sectionViewportPosition(section) >= _group_toggle_width(
+            cast('QStyle', self.style())
+        ):
+            return False
+        table.toggle_column_group(group)
+        return True
 
     def filter_callback(self, column: Column, expression: str):
         # TODO: use column index?

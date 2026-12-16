@@ -52,6 +52,26 @@ enamldef Main(Window):
 Use `use_getitem=True` for items accessed by key (dicts); leave it off for
 objects accessed by attribute (dataclasses, namedtuples).
 
+### Column groups
+
+Columns can fold behind a plus on the header of a lead column. Clicking the plus
+opens the group and clicking the minus closes it; the rest of the header still
+sorts. The folded columns are hidden in the header, so the selection, scroll and
+sort stay as they were.
+
+```python
+from enamlext.widgets import ColumnGroup
+
+Table:
+    columns = [Column(key, use_getitem=True) for key in ('name', 'mid', 'bid', 'ask')]
+    column_groups = [ColumnGroup(name='Prices', lead='mid', members=('bid', 'ask'))]
+    open_column_groups := model.open_groups  # the names of the open groups, kept as the user toggles them
+```
+
+A group names its columns by `Column.id`: the key of a column made with a string
+key, or, for columns generated from a `DataFrame` or from rows, the name `include`
+and `hints` use. A group none of whose columns is in the table shows no plus.
+
 ## Updating models from worker threads
 
 ```python

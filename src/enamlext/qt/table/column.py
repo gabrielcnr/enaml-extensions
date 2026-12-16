@@ -1,5 +1,6 @@
 import datetime
 from collections.abc import Callable, Collection, Hashable, Mapping, Sequence
+from dataclasses import dataclass
 from enum import Enum
 from numbers import Number
 from operator import attrgetter, itemgetter
@@ -60,6 +61,8 @@ class Column:
         self.collect_stats = collect_stats
         self.stats: dict[int, dict[str, float]] = {}
         self.df_index: int | None = None  # set by generate_columns() for DataFrame columns
+        #: what a ColumnGroup calls the column: its key, or for a generated column the name include and hints use
+        self.id: Hashable | None = key if isinstance(key, str) else None
         # Cached AUTO_ALIGN resolution: filled in on the first non-None value
         # encountered, then reused for the column's lifetime so we stop running
         # an isinstance chain per cell per repaint.
@@ -183,6 +186,18 @@ def get_cell_style_for_negative_numbers(table_context: TableContext) -> CellStyl
     return NEGATIVE_NUMBER_CELL_STYLE if is_negative else None
 
 
+@dataclass(frozen=True, kw_only=True)
+class ColumnGroup:
+    """Columns that fold behind a toggle on the header of their lead column.
+
+    The lead and members are column ids (see ``Column.id``).
+    """
+
+    name: str
+    lead: Hashable
+    members: tuple[Hashable, ...]
+
+
 def generate_columns(
     items: Sequence,
     *,
@@ -248,6 +263,7 @@ def generate_columns(
             column_index = include.index(name) if include is not None else i
 
             column.df_index = i
+            column.id = name
 
             columns[column_index] = column
 
@@ -268,6 +284,7 @@ def generate_columns(
             hint = hints.get(i, {})
             kwargs.update(hint)
             column = Column(itemgetter(i), **kwargs)
+            column.id = fields[i] if fields is not None else i
             if include is not None:
                 # The include_set check above guarantees one of these is in `include`.
                 column_index = next(include.index(v) for v in (i, field_name) if v in include_set)
@@ -292,6 +309,7 @@ def generate_columns(
             hint = hints.get(key, {})
             kwargs.update(hint)
             column = Column(itemgetter(key), **kwargs)
+            column.id = key
 
             column_index = include.index(key) if include is not None else i
             columns[column_index] = column
